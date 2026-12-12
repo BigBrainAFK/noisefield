@@ -134,9 +134,12 @@ public class Noise
         return start + ((stop - start) * fraction);
     }
 
+    // Same range as RenderScript's rsRand(int max): 0 .. max - 1 (it returns (int)(rand() / RAND_MAX * max)).
+    // Allowing max itself breaks the permutation shuffle in initNoise(): p[B] is still 0 there, so
+    // swapping with it puts a duplicate 0 into the table and makes the noise field repeat itself.
     private int boundRandom(int max)
     {
-        return random.nextInt(max + 1);
+        return random.nextInt(max);
     }
 
     public float boundRandom(float min, float max)
@@ -144,8 +147,9 @@ public class Noise
         return min + random.nextFloat() * (max - min);
     }
 
+    // Same range as RenderScript's rsRand(int min, int max): min .. max - 1
     public int boundRandom(int min, int max)
     {
-        return random.nextInt(max + 1 - min) + min;
+        return random.nextInt(max - min) + min;
     }
 }
