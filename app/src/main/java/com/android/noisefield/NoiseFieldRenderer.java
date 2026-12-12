@@ -35,6 +35,9 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
     // VBOs (and the int offset variant of glVertexAttribPointer) are only usable from API 9 on
     private static final boolean USE_VBO = Build.VERSION.SDK_INT >= Build.VERSION_CODES.GINGERBREAD;
 
+    // Widest aspect ratio the view is stretched to (see setupProjectionMatrix)
+    private static final float MAX_ASPECT_RATIO = 1.7f;
+
     // Bytes per particle / background vertex
     private static final int PARTICLE_STRIDE = 9 * 4;
     private static final int BACKGROUND_STRIDE = 5 * 4;
@@ -484,30 +487,35 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
 
         private void setupProjectionMatrix(int width, int height)
         {
+            // Same frustum as the original getProjectionNormalized(). The aspect ratio is capped
+            // so tall modern screens show the part of the field the original showed on the 16:9
+            // phones of its time (particles only live within y -1.7 .. 1.7).
+            float left, right, bottom, top;
+
             if (width > height)
             {
-                float aspectRatio = (float) width / height;
+                float aspectRatio = Math.min((float) width / height, MAX_ASPECT_RATIO);
 
-                if (aspectRatio > 1.7f)
-                {
-                    aspectRatio = 1.7f;
-                }
-
-                Matrix.frustumM(mvpMatrix, 0, -aspectRatio, aspectRatio, -1.0f, 1.0f, 1.0f, 100.0f);
+                left = -aspectRatio;
+                right = aspectRatio;
+                bottom = -1.0f;
+                top = 1.0f;
             }
             else
             {
-                float aspectRatio = (float) height / width;
+                float aspectRatio = Math.min((float) height / width, MAX_ASPECT_RATIO);
 
-                if (aspectRatio > 1.7f)
-                {
-                    aspectRatio = 1.7f;
-                }
-
-                Matrix.frustumM(mvpMatrix, 0, -1.0f, 1.0f, -aspectRatio, aspectRatio, 1.0f, 100.0f);
+                // The original's portrait view is off-center: it shows x from -0.5 to 1
+                left = -0.5f;
+                right = 1.0f;
+                bottom = -aspectRatio;
+                top = aspectRatio;
             }
 
-            // Apply additional transformations like the original code
+            Matrix.frustumM(mvpMatrix, 0, left, right, bottom, top, 1.0f, 100.0f);
+
+            // Apply additional transformations like the original code (net effect: particles at
+            // z = 0 end up on the near plane with x and y unchanged)
             Matrix.rotateM(mvpMatrix, 0, 180.0f, 0.0f, 1.0f, 0.0f);
             Matrix.scaleM(mvpMatrix, 0, -1.0f, 1.0f, 1.0f);
             Matrix.translateM(mvpMatrix, 0, 0.0f, 0.0f, 1.0f);
