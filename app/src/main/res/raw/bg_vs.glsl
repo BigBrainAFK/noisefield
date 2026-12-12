@@ -10,6 +10,9 @@ uniform float uXOffset;
 varying lowp vec3 vColor;
 
 void main() {
-    gl_Position = vec4(aPosition.x + uXOffset / 3.5, aPosition.y, 0.0, 1.0);
+    // Parallax (not in the original): the background moves left while the launcher scrolls to pages
+    // on the right. Modern launchers report xOffset 0 on the first page, where this matches the
+    // original's fixed background.
+    gl_Position = vec4(aPosition.x - uXOffset / 3.5, aPosition.y, 0.0, 1.0);
     vColor = aColor;
 }
