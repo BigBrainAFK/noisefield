@@ -3,32 +3,28 @@ plugins {
 }
 
 android {
-    compileSdk 35
-    namespace "com.android.noisefield"
-    ndkVersion '28.0.13004108'
+    namespace = 'com.android.noisefield'
+    compileSdk = 37
 
     defaultConfig {
-        applicationId 'com.android.noisefield'
-        minSdk 8
-        targetSdk 35
-        versionCode 1
-        versionName '1.6'
-
-        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
-
-        archivesBaseName = "Noisefield-$versionName"
+        applicationId = 'com.android.noisefield'
+        minSdk = 8
+        targetSdk = 37
+        versionCode = 1
+        versionName = '1.6'
     }
 
     buildTypes {
         release {
-            minifyEnabled true
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            minifyEnabled = true
+            // No custom rules needed: the wallpaper service is kept through the manifest
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
         }
     }
 
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_17
-        targetCompatibility JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
 
     buildFeatures {
@@ -36,8 +32,13 @@ android {
     }
 
     lint {
-        abortOnError false
+        abortOnError = false
     }
+}
+
+// APK file name: Noisefield-<versionName>-<buildType>.apk
+base {
+    archivesName = "Noisefield-${android.defaultConfig.versionName}"
 }
 
 dependencies {
