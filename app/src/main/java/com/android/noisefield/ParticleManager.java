@@ -15,8 +15,13 @@ public class ParticleManager
     static final int LIFE = 7;
     static final int DEATH = 8;
 
-    // The original RenderScript ran one simulation step per frame at roughly 30 FPS
-    private static final float REFERENCE_FRAME_MS = 33.0f;
+    // Length of one simulation step of the original. Its root() returned 35, which RenderScript
+    // (JB, rsContext.cpp) turned into a vsync divider: (35 + 15) / 16 = every 3rd vsync,
+    // so 3 * 16.67 ms = 50 ms per step (20 steps per second) on the 60 Hz phones of the time.
+    private static final float REFERENCE_FRAME_MS = 50.0f;
+
+    // Wander movement per step, same as the original noisefield.rs
+    private static final float WANDER_SPEED = 0.33f;
 
     private final Noise noise = new Noise();
 
@@ -95,7 +100,7 @@ public class ParticleManager
     public void updateParticles(float deltaMs)
     {
         final float[] p = particleData;
-        final float dt = deltaMs / REFERENCE_FRAME_MS; // 1.0 == one step of the original ~30 FPS script
+        final float dt = deltaMs / REFERENCE_FRAME_MS; // 1.0 == one step of the original script
 
         if (touchStarted)
         {
@@ -158,8 +163,8 @@ public class ParticleManager
             speed = (noiseValue * particleSpeed + 0.01f) * dt;
             rads = (360 * noiseValue * p[index + WANDER]) * (float) Math.PI / 180.0f;
 
-            x += (float) Math.cos(rads) * speed * 0.24f;
-            y += (float) Math.sin(rads) * speed * 0.24f;
+            x += (float) Math.cos(rads) * speed * WANDER_SPEED;
+            y += (float) Math.sin(rads) * speed * WANDER_SPEED;
 
             p[index + X] = x;
             p[index + Y] = y;

@@ -27,10 +27,10 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
 {
     private static final String TAG = "Noisefield Renderer";
 
-    // Longest frame step the simulation will take. Anything longer (screen was off, wallpaper was
-    // hidden, the GL thread got stalled) is treated as this long, like the original which simply
-    // paused its script while invisible instead of fast-forwarding it.
-    private static final float MAX_FRAME_MS = 50.0f;
+    // Longest frame step the simulation will take (two steps of the original). Anything longer
+    // (screen was off, wallpaper was hidden, the GL thread got stalled) is treated as this long,
+    // like the original which simply paused its script while invisible instead of fast-forwarding it.
+    private static final float MAX_FRAME_MS = 100.0f;
 
     // VBOs (and the int offset variant of glVertexAttribPointer) are only usable from API 9 on
     private static final boolean USE_VBO = Build.VERSION.SDK_INT >= Build.VERSION_CODES.GINGERBREAD;
