@@ -519,6 +519,9 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
             Matrix.rotateM(mvpMatrix, 0, 180.0f, 0.0f, 1.0f, 0.0f);
             Matrix.scaleM(mvpMatrix, 0, -1.0f, 1.0f, 1.0f);
             Matrix.translateM(mvpMatrix, 0, 0.0f, 0.0f, 1.0f);
+
+            // Touches are mapped into the same visible area, so bubbles gather under the finger
+            particleManager.setViewBounds(left, right, bottom, top);
         }
     //endregion
 

@@ -46,6 +46,9 @@ public class ParticleManager
     //region Dimensional data
         private volatile int width;
         private volatile int height;
+        // Visible part of the particle field: {left, right, bottom, top}. Replaced as a whole so
+        // the UI thread never sees a half updated set.
+        private volatile float[] viewBounds;
     //endregion
 
     ParticleManager()
@@ -75,6 +78,11 @@ public class ParticleManager
     {
         this.width = width;
         this.height = height;
+    }
+
+    public void setViewBounds(float left, float right, float bottom, float top)
+    {
+        viewBounds = new float[]{left, right, bottom, top};
     }
 
     private void respawn(int index)
@@ -227,27 +235,19 @@ public class ParticleManager
         {
             final int w = width;
             final int h = height;
+            final float[] view = viewBounds;
 
             // Surface size not known yet: avoid dividing by zero (would turn particles into NaN)
-            if (w <= 0 || h <= 0 || event.getPointerCount() <= 0)
+            if (w <= 0 || h <= 0 || view == null || event.getPointerCount() <= 0)
             {
                 return;
             }
 
-            float wRatio = 1.0f;
-            float hRatio = 1.0f;
-
-            if (w > h)
-            {
-                wRatio = (float) w / h;
-            }
-            else
-            {
-                hRatio = (float) h / w;
-            }
-
-            touchX = event.getX(0) / w * wRatio * 2 - wRatio;
-            touchY = -(event.getY(0) / h * hRatio * 2 - hRatio);
+            // Screen pixel -> particle field coordinates of what is visible there. The original
+            // used fixed -1..1 ratios (and integer division) here, which put the attraction point
+            // off from the finger once its view was off-center / taller than wide.
+            touchX = view[0] + event.getX(0) / w * (view[1] - view[0]);
+            touchY = view[3] - event.getY(0) / h * (view[3] - view[2]);
             touchDown = true;
             touchStarted = true;
         }
