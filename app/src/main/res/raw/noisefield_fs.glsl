@@ -1,4 +1,6 @@
-precision highp float;
+// highp is optional in GLES2 fragment shaders (compile fails on GPUs without it), mediump is
+// what the original RenderScript version used and is plenty for a texture lookup and an alpha
+precision mediump float;
 
 uniform sampler2D uTexture;
 

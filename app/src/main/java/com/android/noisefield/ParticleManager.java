@@ -4,36 +4,21 @@ import android.view.MotionEvent;
 
 public class ParticleManager
 {
-    public static class Particle
-    {
-        float x;
-        float y;
-        float speed;
-        float wander;
-        float alphaStart;
-        float alpha;
-        float life;
-        float death;
+    // Layout of one particle inside particleData (also the GPU vertex layout, 9 floats = 36 bytes)
+    static final int X = 0;
+    static final int Y = 1;
+    static final int Z = 2;
+    static final int SPEED = 3;
+    static final int WANDER = 4;
+    static final int ALPHA_START = 5;
+    static final int ALPHA = 6;
+    static final int LIFE = 7;
+    static final int DEATH = 8;
 
-        Particle(float[] data)
-        {
-            x = data[0];
-            y = data[1];
-            speed = data[3];
-            wander = data[4];
-            alphaStart = data[5];
-            alpha = data[6];
-            life = data[7];
-            death = data[8];
-        }
+    // The original RenderScript ran one simulation step per frame at roughly 30 FPS
+    private static final float REFERENCE_FRAME_MS = 33.0f;
 
-        public float[] toFloatArray()
-        {
-            return new float[]{x, y, 0, speed, wander, alphaStart, alpha, life, death};
-        }
-    }
-
-    Noise noise = new Noise();
+    private final Noise noise = new Noise();
 
     //region Particle data
         private final int particleCount = 83;
@@ -44,21 +29,26 @@ public class ParticleManager
     //endregion
 
     //region Touch data
-        private boolean touchDown = false;
-        private float touchX = 0.0f;
-        private float touchY = 0.0f;
+        // Written on the UI thread (onTouch), read on the GL thread (updateParticles)
+        private volatile boolean touchDown = false;
+        private volatile float touchX = 0.0f;
+        private volatile float touchY = 0.0f;
+        private volatile boolean touchStarted = false;
+        // Only touched on the GL thread
         private float touchInfluence = 0.0f;
     //endregion
 
     //region Dimensional data
-        private int width;
-        private int height;
-        private boolean landscape;
+        private volatile int width;
+        private volatile int height;
     //endregion
 
     ParticleManager()
     {
-        initializeParticles();
+        for (int i = 0; i < particleCount; i++)
+        {
+            respawn(i * particlePropertyCount);
+        }
     }
 
     public int getParticleArrayDataSize()
@@ -80,80 +70,78 @@ public class ParticleManager
     {
         this.width = width;
         this.height = height;
-        landscape = width > height;
     }
 
-    private void initializeParticles()
+    private void respawn(int index)
     {
-        for (int i = 0; i < particleCount; i++)
+        final float[] p = particleData;
+        p[index + X] = noise.boundRandom(-1.0f, 1.0f);
+        p[index + Y] = noise.boundRandom(-1.0f, 1.0f);
+        p[index + Z] = 0.0f;
+        p[index + SPEED] = noise.boundRandom(0.0002f, 0.02f);
+        p[index + WANDER] = noise.boundRandom(0.50f, 1.5f);
+        p[index + DEATH] = 0;
+        p[index + LIFE] = noise.boundRandom(300, 800);
+        p[index + ALPHA_START] = noise.boundRandom(0.01f, 1.0f);
+        p[index + ALPHA] = p[index + ALPHA_START];
+    }
+
+    /**
+     * Advances the simulation.
+     *
+     * @param deltaMs time since the previous frame in milliseconds. The caller is expected to clamp
+     *                this, so a long pause (screen off) does not fast-forward the simulation.
+     */
+    public void updateParticles(float deltaMs)
+    {
+        final float[] p = particleData;
+        final float dt = deltaMs / REFERENCE_FRAME_MS; // 1.0 == one step of the original ~30 FPS script
+
+        if (touchStarted)
         {
-            int index = i * particlePropertyCount;
-
-            Particle particle = new Particle(new float[particlePropertyCount]);
-
-            // Initialize position
-            particle.x = noise.boundRandom(-1.0f, 1.0f);
-            particle.y = noise.boundRandom(-1.0f, 1.0f);
-
-            // Initialize rest
-            particle.speed = noise.boundRandom(0.0002f, 0.02f);
-            particle.wander = noise.boundRandom(0.50f, 1.5f);
-            particle.death = 0;
-            particle.life = noise.boundRandom(300, 800);
-            particle.alphaStart = noise.boundRandom(0.01f, 1.0f);
-            particle.alpha = particle.alphaStart;
-
-            float[] newParticle = particle.toFloatArray();
-            System.arraycopy(newParticle, 0, particleData, index, particlePropertyCount);
+            touchStarted = false;
+            touchInfluence = 1.0f;
         }
-    }
+        final boolean down = touchDown;
+        final float tx = touchX;
+        final float ty = touchY;
 
-    public void updateParticles(long deltaTime)
-    {
+        if (down)
+        {
+            touchInfluence = 1.0f;
+        }
+
         float rads, speed;
-        float deltaTimeFactor = deltaTime / 33.0f; // This adjusts it to the designed ~30FPS
 
         for (int i = 0; i < particleCount; i++)
         {
-            int index = i * particlePropertyCount;
+            final int index = i * particlePropertyCount;
 
-            float[] initialRawData = new float[particlePropertyCount];
-
-            System.arraycopy(particleData, index, initialRawData, 0, particlePropertyCount);
-
-            Particle particle = new Particle(initialRawData);
-
-            if (particle.life < 0.0f || particle.x < -1.2f ||
-                    particle.x > 1.2f || particle.y < -1.7f ||
-                    particle.y > 1.7f) {
-                particle.x = noise.boundRandom(-1.0f, 1.0f);
-                particle.y = noise.boundRandom(-1.0f, 1.0f);
-                particle.speed = noise.boundRandom(0.0002f, 0.02f);
-                particle.wander = noise.boundRandom(0.50f, 1.5f);
-                particle.death = 0;
-                particle.life = noise.boundRandom(300, 800);
-                particle.alphaStart = noise.boundRandom(0.01f, 1.0f);
-                particle.alpha = particle.alphaStart;
+            if (p[index + LIFE] < 0.0f || p[index + X] < -1.2f ||
+                    p[index + X] > 1.2f || p[index + Y] < -1.7f ||
+                    p[index + Y] > 1.7f ||
+                    Float.isNaN(p[index + X]) || Float.isNaN(p[index + Y]))
+            {
+                respawn(index);
             }
 
-            float touchDist = (float) Math.sqrt(Math.pow(touchX - particle.x, 2) +
-                    Math.pow(touchY - particle.y, 2));
+            float x = p[index + X];
+            float y = p[index + Y];
+            final float particleSpeed = p[index + SPEED];
 
-            float noiseValue = noise.getNoiseFloat2(particle.x, particle.y);
+            final float noiseValue = noise.getNoiseFloat2(x, y);
 
-            if (touchDown || touchInfluence > 0.0f)
+            if (touchInfluence > 0.0f)
             {
-                if (touchDown)
-                {
-                    touchInfluence = 1.0f;
-                }
+                final float dx = tx - x;
+                final float dy = ty - y;
+                final float touchDist = (float) Math.sqrt(dx * dx + dy * dy);
 
-                rads = (float) Math.atan2(touchX - particle.x + noiseValue,
-                        touchY - particle.y + noiseValue);
+                rads = (float) Math.atan2(dx + noiseValue, dy + noiseValue);
 
                 if (touchDist > 0.0f)
                 {
-                    speed = (0.25f + (noiseValue * particle.speed + 0.01f)) / touchDist * 0.3f;
+                    speed = (0.25f + (noiseValue * particleSpeed + 0.01f)) / touchDist * 0.3f;
                     speed *= touchInfluence;
                 }
                 else
@@ -161,89 +149,102 @@ public class ParticleManager
                     speed = 0.3f;
                 }
 
-                speed *= deltaTimeFactor;
+                speed *= dt;
 
-                particle.x += (float) Math.cos(rads) * speed * 0.2f;
-                particle.y += (float) Math.sin(rads) * speed * 0.2f;
+                x += (float) Math.cos(rads) * speed * 0.2f;
+                y += (float) Math.sin(rads) * speed * 0.2f;
             }
 
-            speed = noiseValue * particle.speed + 0.01f;
-            speed *= deltaTimeFactor;
-            rads = (360 * noiseValue * particle.wander) * (float) Math.PI / 180.0f;
+            speed = (noiseValue * particleSpeed + 0.01f) * dt;
+            rads = (360 * noiseValue * p[index + WANDER]) * (float) Math.PI / 180.0f;
 
-            particle.x += (float) Math.cos(rads) * speed * 0.24f;
-            particle.y += (float) Math.sin(rads) * speed * 0.24f;
+            x += (float) Math.cos(rads) * speed * 0.24f;
+            y += (float) Math.sin(rads) * speed * 0.24f;
 
-            particle.life -= deltaTimeFactor;
-            particle.death += deltaTimeFactor;
+            p[index + X] = x;
+            p[index + Y] = y;
 
-            float dist = (float) Math.sqrt(Math.pow(particle.x, 2) + Math.pow(particle.y, 2));
+            final float life = p[index + LIFE] - dt;
+            final float death = p[index + DEATH] + dt;
+            p[index + LIFE] = life;
+            p[index + DEATH] = death;
 
-            if (dist >= 0.95f) {
-                if (particle.alphaStart < 1.0f)
-                {
-                    particle.alphaStart += 0.01f * deltaTimeFactor;
-                    particle.alphaStart *= 1 - (dist - 0.95f);
-                }
-            }
+            float alphaStart = p[index + ALPHA_START];
+            final float dist = (float) Math.sqrt(x * x + y * y);
 
-            if (particle.death < 101.0f)
+            if (dist >= 0.95f && alphaStart < 1.0f)
             {
-                particle.alpha = particle.alphaStart * particle.death / 100.0f;
+                // Original: alphaStart += 0.01; alphaStart *= 1 - (dist - 0.95) once per frame.
+                // Raise the factor to dt so the fade near the edge is the same at 30, 60 or 120 Hz.
+                alphaStart += 0.01f * dt;
+                alphaStart *= (float) Math.pow(Math.max(0.0f, 1.0f - (dist - 0.95f)), dt);
+                p[index + ALPHA_START] = alphaStart;
             }
-            else if (particle.life < 101.0f)
+
+            if (death < 101.0f)
             {
-                particle.alpha = particle.alpha * particle.life / 100.0f;
+                p[index + ALPHA] = alphaStart * death / 100.0f;
+            }
+            else if (life < 101.0f)
+            {
+                // Original: alpha *= life / 100 once per frame (exponential fade out).
+                p[index + ALPHA] *= (float) Math.pow(Math.max(0.0f, life) / 100.0f, dt);
             }
             else
             {
-                particle.alpha = particle.alphaStart;
+                p[index + ALPHA] = alphaStart;
             }
-
-            float[] updatedRawData = particle.toFloatArray();
-            System.arraycopy(updatedRawData, 0, particleData, index, particlePropertyCount);
         }
 
-        if (touchInfluence > 0)
+        if (touchInfluence > 0.0f)
         {
-            touchInfluence -= 0.01f * deltaTimeFactor;
+            touchInfluence = Math.max(0.0f, touchInfluence - 0.01f * dt);
         }
+    }
+
+    /** Called when the wallpaper is hidden: the finger-up event will never arrive then. */
+    public void releaseTouch()
+    {
+        touchDown = false;
     }
 
     public void onTouch(MotionEvent event)
     {
-        int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
+        final int action = event.getActionMasked();
+
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP ||
+                action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_OUTSIDE)
+        {
             touchDown = false;
         }
-        else if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_POINTER_DOWN)
+        else if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE ||
+                action == MotionEvent.ACTION_POINTER_DOWN)
         {
-            int pointerCount = event.getPointerCount();
+            final int w = width;
+            final int h = height;
 
-            if (!touchDown)
+            // Surface size not known yet: avoid dividing by zero (would turn particles into NaN)
+            if (w <= 0 || h <= 0 || event.getPointerCount() <= 0)
             {
-                touchDown = true;
+                return;
             }
 
-            if (pointerCount > 0)
+            float wRatio = 1.0f;
+            float hRatio = 1.0f;
+
+            if (w > h)
             {
-                float wRatio = 1.0f;
-                float hRatio = 1.0f;
-
-                if (!landscape)
-                {
-                    hRatio = (float) height / width;
-                }
-                else
-                {
-                    wRatio = (float) width / height;
-                }
-
-                touchInfluence = 1.0f;
-
-                touchX = event.getX(0) / width * wRatio * 2 - wRatio;
-                touchY = -(event.getY(0) / height * hRatio * 2 - hRatio);
+                wRatio = (float) w / h;
             }
+            else
+            {
+                hRatio = (float) h / w;
+            }
+
+            touchX = event.getX(0) / w * wRatio * 2 - wRatio;
+            touchY = -(event.getY(0) / h * hRatio * 2 - hRatio);
+            touchDown = true;
+            touchStarted = true;
         }
     }
 }

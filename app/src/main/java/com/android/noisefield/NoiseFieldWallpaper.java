@@ -73,7 +73,10 @@ public class NoiseFieldWallpaper extends GLWallpaperService
         public void onOffsetsChanged(float xOffset, float yOffset, float xOffsetStep,
                                      float yOffsetStep, int xPixelOffset, int yPixelOffset)
         {
-            renderer.setOffset(xOffset, yOffset, xPixelOffset, yPixelOffset);
+            if (renderer != null)
+            {
+                renderer.setOffset(xOffset, yOffset, xPixelOffset, yPixelOffset);
+            }
         }
 
         @Override

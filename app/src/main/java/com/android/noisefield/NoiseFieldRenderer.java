@@ -9,7 +9,6 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.opengl.Matrix;
 import android.os.Build;
-import android.os.SystemClock;
 import android.util.Log;
 import android.view.MotionEvent;
 
@@ -26,13 +25,27 @@ import javax.microedition.khronos.opengles.GL10;
 
 public class NoiseFieldRenderer implements GLSurfaceView.Renderer
 {
-    private String TAG = "Noisefield Renderer";
+    private static final String TAG = "Noisefield Renderer";
+
+    // Longest frame step the simulation will take. Anything longer (screen was off, wallpaper was
+    // hidden, the GL thread got stalled) is treated as this long, like the original which simply
+    // paused its script while invisible instead of fast-forwarding it.
+    private static final float MAX_FRAME_MS = 50.0f;
+
+    // VBOs (and the int offset variant of glVertexAttribPointer) are only usable from API 9 on
+    private static final boolean USE_VBO = Build.VERSION.SDK_INT >= Build.VERSION_CODES.GINGERBREAD;
+
+    // Bytes per particle / background vertex
+    private static final int PARTICLE_STRIDE = 9 * 4;
+    private static final int BACKGROUND_STRIDE = 5 * 4;
 
     //region Data
         private final Context context;
         private final ParticleManager particleManager = new ParticleManager();
         private int densityDPI;
-        private long startTime = SystemClock.uptimeMillis();
+        private long lastFrameNanos = 0;
+        // Set from the UI thread when the wallpaper becomes visible again
+        private volatile boolean resetFrameTimer = true;
     //endregion
 
     //region OpenGL ES2.0 Data
@@ -44,6 +57,10 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
         private int backgroundVboId;
         private int particleVboId;
 
+        // Client side copies of the vertex data, reused every frame (no per frame allocations)
+        private final FloatBuffer backgroundVertexBuffer;
+        private final FloatBuffer particleVertexBuffer;
+
         // Texture id for particles
         private int particleTextureId;
 
@@ -53,7 +70,7 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
         // Scaling factor
         private float scaleSize;
         // XOffset
-        private float xOffset = 0.0f;
+        private volatile float xOffset = 0.0f;
 
 
         // Background program locations
@@ -67,18 +84,31 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
         private int aParticleAlphaLocation;
         private int uParticleMVPMatrixLocation;
         private int uParticleScaleLocation;
-        private int uParticleTextureLocaiton;
+        private int uParticleTextureLocation;
     //endregion
 
     public NoiseFieldRenderer(Context context)
     {
         this.context = context;
+
+        backgroundVertexBuffer = allocateFloatBuffer(BackgroundManager.vertexData.length);
+        backgroundVertexBuffer.put(BackgroundManager.vertexData).position(0);
+
+        particleVertexBuffer = allocateFloatBuffer(particleManager.getParticleData().length);
+    }
+
+    private static FloatBuffer allocateFloatBuffer(int floatCount)
+    {
+        return ByteBuffer.allocateDirect(floatCount * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
     }
 
     //region Surface handling
         @Override
         public void onSurfaceCreated(GL10 gl, EGLConfig config)
         {
+            // Called on first start and every time the EGL context was lost: everything GL side
+            // has to be recreated, the particle state itself lives on.
+
             // Set the clear color
             GLES20.glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
 
@@ -89,6 +119,8 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
             setupBackground();
 
             setupParticles();
+
+            resetFrameTimer = true;
         }
 
         @Override
@@ -98,6 +130,18 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
             setupProjectionMatrix(width, height);
             scaleSize = densityDPI / 240.0f;
             particleManager.setDimensions(width, height);
+        }
+
+        /** The wallpaper became visible again: continue where we left off instead of catching up. */
+        public void onResume()
+        {
+            resetFrameTimer = true;
+        }
+
+        /** The wallpaper got hidden: a pending finger-up will never reach us. */
+        public void onPause()
+        {
+            particleManager.releaseTouch();
         }
     //endregion
 
@@ -117,17 +161,34 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
         @Override
         public void onDrawFrame(GL10 gl)
         {
-            long endTime = SystemClock.uptimeMillis();
-            long deltaTime = endTime - startTime;
-            startTime = SystemClock.uptimeMillis();
+            final long now = System.nanoTime();
+            float deltaMs;
+
+            if (resetFrameTimer || lastFrameNanos == 0)
+            {
+                resetFrameTimer = false;
+                deltaMs = 0.0f;
+            }
+            else
+            {
+                deltaMs = (now - lastFrameNanos) / 1000000.0f;
+                if (deltaMs < 0.0f)
+                {
+                    deltaMs = 0.0f;
+                }
+                else if (deltaMs > MAX_FRAME_MS)
+                {
+                    deltaMs = MAX_FRAME_MS;
+                }
+            }
+            lastFrameNanos = now;
 
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-
 
             drawBackground();
 
             // Update and draw particles
-            particleManager.updateParticles(deltaTime);
+            particleManager.updateParticles(deltaMs);
 
             drawParticles();
         }
@@ -147,23 +208,19 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
             Log.d(TAG, "background color location: " + aBackgroundColorLocation);
             Log.d(TAG, "background offset location: " + uBackgroundXOffsetLocation);
 
-            // Create VBO and upload vertex data
-            int[] buffers = new int[1];
-            GLES20.glGenBuffers(1, buffers, 0);
-            backgroundVboId = buffers[0];
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.GINGERBREAD)
+            if (USE_VBO)
             {
+                int[] buffers = new int[1];
+                GLES20.glGenBuffers(1, buffers, 0);
+                backgroundVboId = buffers[0];
+
+                // Upload once, the background never changes
+                backgroundVertexBuffer.position(0);
                 GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, backgroundVboId);
                 GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, BackgroundManager.vertexDataSize,
-                        FloatBuffer.wrap(BackgroundManager.vertexData), GLES20.GL_STATIC_DRAW);
+                        backgroundVertexBuffer, GLES20.GL_STATIC_DRAW);
+                GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
             }
-
-            // position x, y
-            GLES20.glEnableVertexAttribArray(aBackgroundPositionLocation);
-
-            // color r, g, b
-            GLES20.glEnableVertexAttribArray(aBackgroundColorLocation);
         }
 
         private void setupParticles()
@@ -179,88 +236,69 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
             aParticleAlphaLocation = GLES20.glGetAttribLocation(particleProgramId, "aAlpha");
             uParticleMVPMatrixLocation = GLES20.glGetUniformLocation(particleProgramId, "uMVPMatrix");
             uParticleScaleLocation = GLES20.glGetUniformLocation(particleProgramId, "uScaleSize");
-            uParticleTextureLocaiton = GLES20.glGetUniformLocation(particleProgramId, "uTexture");
+            uParticleTextureLocation = GLES20.glGetUniformLocation(particleProgramId, "uTexture");
 
             Log.d(TAG, "particle position location: " + aParticlePositionLocation);
             Log.d(TAG, "particle speed location: " + aParticleSpeedLocation);
             Log.d(TAG, "particle alpha location: " + aParticleAlphaLocation);
             Log.d(TAG, "particle matrix location: " + uParticleMVPMatrixLocation);
             Log.d(TAG, "particle scale location: " + uParticleScaleLocation);
-            Log.d(TAG, "particle texture location: " + uParticleTextureLocaiton);
+            Log.d(TAG, "particle texture location: " + uParticleTextureLocation);
 
-            // Create particle VBO
-            int[] buffers = new int[1];
-            GLES20.glGenBuffers(1, buffers, 0);
-            particleVboId = buffers[0];
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.GINGERBREAD)
+            if (USE_VBO)
             {
+                int[] buffers = new int[1];
+                GLES20.glGenBuffers(1, buffers, 0);
+                particleVboId = buffers[0];
+
+                // Allocate storage once, it is refilled with glBufferSubData every frame
+                particleVertexBuffer.position(0);
+                particleVertexBuffer.put(particleManager.getParticleData()).position(0);
                 GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, particleVboId);
                 GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, particleManager.getParticleArrayDataSize(),
-                        FloatBuffer.wrap(particleManager.getParticleData()), GLES20.GL_DYNAMIC_DRAW);
+                        particleVertexBuffer, GLES20.GL_DYNAMIC_DRAW);
+                GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
             }
-
-            // Pass float x, y and z
-            GLES20.glEnableVertexAttribArray(aParticlePositionLocation);
-
-            // Pass float speed
-            GLES20.glEnableVertexAttribArray(aParticleSpeedLocation);
-
-            // Pass float alpha
-            GLES20.glEnableVertexAttribArray(aParticleAlphaLocation);
-
-            // Bind particle texture
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, particleTextureId);
         }
 
         private void drawBackground()
         {
             GLES20.glUseProgram(backgroundProgramId);
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.GINGERBREAD)
+            if (USE_VBO)
             {
                 GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, backgroundVboId);
 
-                int[] bufferSize = new int[1];
-                GLES20.glGetBufferParameteriv(GLES20.GL_ARRAY_BUFFER, GLES20.GL_BUFFER_SIZE, bufferSize, 0);
-
-                if (bufferSize[0] == 0) {
-                    ByteBuffer nativeByteBuffer = ByteBuffer.allocateDirect(BackgroundManager.vertexDataSize);
-                    nativeByteBuffer.order(ByteOrder.nativeOrder());
-
-                    FloatBuffer backgroundVertexDataBuffer = nativeByteBuffer.asFloatBuffer();
-                    backgroundVertexDataBuffer.put(BackgroundManager.vertexData).position(0);
-
-                    GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, BackgroundManager.vertexDataSize,
-                            backgroundVertexDataBuffer, GLES20.GL_STATIC_DRAW);
-                }
-
                 // position x, y
-                GLES20.glVertexAttribPointer(aBackgroundPositionLocation, 2, GLES20.GL_FLOAT, false, 20, 0);
+                GLES20.glVertexAttribPointer(aBackgroundPositionLocation, 2, GLES20.GL_FLOAT, false, BACKGROUND_STRIDE, 0);
 
                 // color r, g, b
-                GLES20.glVertexAttribPointer(aBackgroundColorLocation, 3, GLES20.GL_FLOAT, false, 20, 8);
+                GLES20.glVertexAttribPointer(aBackgroundColorLocation, 3, GLES20.GL_FLOAT, false, BACKGROUND_STRIDE, 8);
             }
             else
             {
-                ByteBuffer nativeByteBuffer = ByteBuffer.allocateDirect(BackgroundManager.vertexDataSize);
-                nativeByteBuffer.order(ByteOrder.nativeOrder());
-
-                FloatBuffer backgroundVertexDataBuffer = nativeByteBuffer.asFloatBuffer();
-                backgroundVertexDataBuffer.put(BackgroundManager.vertexData).position(0);
-
                 // position x, y
-                GLES20.glVertexAttribPointer(aBackgroundPositionLocation, 2, GLES20.GL_FLOAT, false, 20, backgroundVertexDataBuffer);
+                backgroundVertexBuffer.position(0);
+                GLES20.glVertexAttribPointer(aBackgroundPositionLocation, 2, GLES20.GL_FLOAT, false, BACKGROUND_STRIDE, backgroundVertexBuffer);
 
                 // color r, g, b
-                GLES20.glVertexAttribPointer(aBackgroundColorLocation, 3, GLES20.GL_FLOAT, false, 20, backgroundVertexDataBuffer.position(2));
+                backgroundVertexBuffer.position(2);
+                GLES20.glVertexAttribPointer(aBackgroundColorLocation, 3, GLES20.GL_FLOAT, false, BACKGROUND_STRIDE, backgroundVertexBuffer);
+                backgroundVertexBuffer.position(0);
             }
+
+            GLES20.glEnableVertexAttribArray(aBackgroundPositionLocation);
+            GLES20.glEnableVertexAttribArray(aBackgroundColorLocation);
 
             GLES20.glUniform1f(uBackgroundXOffsetLocation, xOffset);
 
             // Draw the vertices
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, BackgroundManager.vertexCount);
+
+            // Vertex attribute arrays are global state, not per program: don't leave them enabled
+            // for the particle program (they would point at the wrong data there)
+            GLES20.glDisableVertexAttribArray(aBackgroundPositionLocation);
+            GLES20.glDisableVertexAttribArray(aBackgroundColorLocation);
         }
 
         public void drawParticles()
@@ -268,49 +306,42 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
             // Render particles
             GLES20.glUseProgram(particleProgramId);
 
-            ByteBuffer nativeByteBuffer = ByteBuffer.allocateDirect(particleManager.getParticleArrayDataSize());
-            nativeByteBuffer.order(ByteOrder.nativeOrder());
+            particleVertexBuffer.position(0);
+            particleVertexBuffer.put(particleManager.getParticleData()).position(0);
 
-            FloatBuffer particleVertexDataBuffer = nativeByteBuffer.asFloatBuffer();
-            particleVertexDataBuffer.put(particleManager.getParticleData()).position(0);
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.GINGERBREAD)
+            if (USE_VBO)
             {
                 GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, particleVboId);
-
-                int[] bufferSize = new int[1];
-                GLES20.glGetBufferParameteriv(GLES20.GL_ARRAY_BUFFER, GLES20.GL_BUFFER_SIZE, bufferSize, 0);
-
-                if (bufferSize[0] == 0 || bufferSize[0] < particleManager.getParticleArrayDataSize())
-                {
-                    GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, particleManager.getParticleArrayDataSize(),
-                            particleVertexDataBuffer, GLES20.GL_STATIC_DRAW);
-                }
-                else
-                {
-                    GLES20.glBufferSubData(GLES20.GL_ARRAY_BUFFER, 0, particleManager.getParticleArrayDataSize(), particleVertexDataBuffer);
-                }
+                GLES20.glBufferSubData(GLES20.GL_ARRAY_BUFFER, 0, particleManager.getParticleArrayDataSize(), particleVertexBuffer);
 
                 // Pass float x, y and z
-                GLES20.glVertexAttribPointer(aParticlePositionLocation, 3, GLES20.GL_FLOAT, false, 36, 0);
+                GLES20.glVertexAttribPointer(aParticlePositionLocation, 3, GLES20.GL_FLOAT, false, PARTICLE_STRIDE, ParticleManager.X * 4);
 
                 // Pass float speed
-                GLES20.glVertexAttribPointer(aParticleSpeedLocation, 1, GLES20.GL_FLOAT, false, 36, 12);
+                GLES20.glVertexAttribPointer(aParticleSpeedLocation, 1, GLES20.GL_FLOAT, false, PARTICLE_STRIDE, ParticleManager.SPEED * 4);
 
                 // Pass float alpha
-                GLES20.glVertexAttribPointer(aParticleAlphaLocation, 1, GLES20.GL_FLOAT, false, 36, 24);
+                GLES20.glVertexAttribPointer(aParticleAlphaLocation, 1, GLES20.GL_FLOAT, false, PARTICLE_STRIDE, ParticleManager.ALPHA * 4);
             }
             else
             {
                 // Pass float x, y and z
-                GLES20.glVertexAttribPointer(aParticlePositionLocation, 3, GLES20.GL_FLOAT, false, 36, particleVertexDataBuffer);
+                particleVertexBuffer.position(ParticleManager.X);
+                GLES20.glVertexAttribPointer(aParticlePositionLocation, 3, GLES20.GL_FLOAT, false, PARTICLE_STRIDE, particleVertexBuffer);
 
                 // Pass float speed
-                GLES20.glVertexAttribPointer(aParticleSpeedLocation, 1, GLES20.GL_FLOAT, false, 36, particleVertexDataBuffer.position(3));
+                particleVertexBuffer.position(ParticleManager.SPEED);
+                GLES20.glVertexAttribPointer(aParticleSpeedLocation, 1, GLES20.GL_FLOAT, false, PARTICLE_STRIDE, particleVertexBuffer);
 
                 // Pass float alpha
-                GLES20.glVertexAttribPointer(aParticleAlphaLocation, 1, GLES20.GL_FLOAT, false, 36, particleVertexDataBuffer.position(6));
+                particleVertexBuffer.position(ParticleManager.ALPHA);
+                GLES20.glVertexAttribPointer(aParticleAlphaLocation, 1, GLES20.GL_FLOAT, false, PARTICLE_STRIDE, particleVertexBuffer);
+                particleVertexBuffer.position(0);
             }
+
+            GLES20.glEnableVertexAttribArray(aParticlePositionLocation);
+            GLES20.glEnableVertexAttribArray(aParticleSpeedLocation);
+            GLES20.glEnableVertexAttribArray(aParticleAlphaLocation);
 
             // Pass MVP matrix
             GLES20.glUniformMatrix4fv(uParticleMVPMatrixLocation, 1, false, mvpMatrix, 0);
@@ -319,35 +350,51 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
             GLES20.glUniform1f(uParticleScaleLocation, scaleSize);
 
             // Bind particle texture
-            GLES20.glUniform1i(uParticleTextureLocaiton, 0);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, particleTextureId);
+            GLES20.glUniform1i(uParticleTextureLocation, 0);
 
             GLES20.glDrawArrays(GLES20.GL_POINTS, 0, particleManager.getParticleCount());
+
+            GLES20.glDisableVertexAttribArray(aParticlePositionLocation);
+            GLES20.glDisableVertexAttribArray(aParticleSpeedLocation);
+            GLES20.glDisableVertexAttribArray(aParticleAlphaLocation);
+
+            if (USE_VBO)
+            {
+                GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+            }
         }
     //endregion
 
     //region OpenGL helper functions
-        private int setupProgram(int vertexShaderResourceId, int fragmentShaderResourceId1)
+        private int setupProgram(int vertexShaderResourceId, int fragmentShaderResourceId)
         {
             String vertexShaderSource = loadShaderSource(context.getResources(), vertexShaderResourceId);
-            String fragmentShaderSource = loadShaderSource(context.getResources(), fragmentShaderResourceId1);
+            String fragmentShaderSource = loadShaderSource(context.getResources(), fragmentShaderResourceId);
 
             int vertexShader = compileShader(GLES20.GL_VERTEX_SHADER, vertexShaderSource);
             int fragmentShader = compileShader(GLES20.GL_FRAGMENT_SHADER, fragmentShaderSource);
 
-            int tempStore = GLES20.glCreateProgram();
-            GLES20.glAttachShader(tempStore, vertexShader);
-            GLES20.glAttachShader(tempStore, fragmentShader);
-            GLES20.glLinkProgram(tempStore);
+            int program = GLES20.glCreateProgram();
+            GLES20.glAttachShader(program, vertexShader);
+            GLES20.glAttachShader(program, fragmentShader);
+            GLES20.glLinkProgram(program);
+
+            // The program keeps them alive, flag them for deletion together with it
+            GLES20.glDeleteShader(vertexShader);
+            GLES20.glDeleteShader(fragmentShader);
 
             int[] linkStatus = new int[1];
-            GLES20.glGetProgramiv(tempStore, GLES20.GL_LINK_STATUS, linkStatus, 0);
+            GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linkStatus, 0);
             if (linkStatus[0] == 0)
             {
-                String error = GLES20.glGetProgramInfoLog(tempStore);
+                String error = GLES20.glGetProgramInfoLog(program);
+                GLES20.glDeleteProgram(program);
                 throw new RuntimeException("Program linking failed: " + error);
             }
 
-            return tempStore;
+            return program;
         }
 
         private int compileShader(int type, String source)

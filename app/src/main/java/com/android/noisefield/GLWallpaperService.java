@@ -50,10 +50,13 @@ public abstract class GLWallpaperService extends WallpaperService
             {
                 if (visible)
                 {
+                    // Don't let the time spent invisible count as one giant simulation step
+                    renderer.onResume();
                     glSurfaceView.onResume();
                 }
                 else
                 {
+                    renderer.onPause();
                     glSurfaceView.onPause();
                 }
             }
@@ -62,8 +65,12 @@ public abstract class GLWallpaperService extends WallpaperService
         @Override
         public void onDestroy()
         {
+            // Stop the GL thread before the engine goes away
+            if (glSurfaceView != null)
+            {
+                glSurfaceView.onDestroy();
+            }
             super.onDestroy();
-            glSurfaceView.onDestroy();
         }
 
         protected void setRenderer(GLSurfaceView.Renderer renderer)
