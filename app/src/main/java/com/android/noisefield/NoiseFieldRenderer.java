@@ -38,8 +38,19 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
     // Widest aspect ratio the view is stretched to (see setupProjectionMatrix)
     private static final float MAX_ASPECT_RATIO = 1.7f;
 
-    // Bytes per particle / background vertex
-    private static final int PARTICLE_STRIDE = 9 * 4;
+    // Every particle is drawn as a square of two triangles (see noisefield_vs) instead of a point
+    // sprite. Per vertex: x, y, z, speed and alpha of the particle, then the corner of its square
+    // (-1 or +1 on both axes).
+    private static final int VERTICES_PER_PARTICLE = 6;
+    private static final int QUAD_POSITION = 0;
+    private static final int QUAD_SPEED = 3;
+    private static final int QUAD_ALPHA = 4;
+    private static final int QUAD_CORNER = 5;
+    private static final int QUAD_VERTEX_FLOATS = 7;
+    private static final float[] QUAD_CORNERS = { -1, -1,  1, -1,  -1, 1,  -1, 1,  1, -1,  1, 1 };
+
+    // Bytes per particle vertex / background vertex
+    private static final int QUAD_STRIDE = QUAD_VERTEX_FLOATS * 4;
     private static final int BACKGROUND_STRIDE = 5 * 4;
 
     //region Data
@@ -63,6 +74,8 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
         // Client side copies of the vertex data, reused every frame (no per frame allocations)
         private final FloatBuffer backgroundVertexBuffer;
         private final FloatBuffer particleVertexBuffer;
+        private final float[] particleQuadData;
+        private final int quadDataSize;
 
         // Texture id for particles
         private int particleTextureId;
@@ -72,6 +85,9 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
 
         // Scaling factor
         private float scaleSize;
+        // Size of one pixel in clip space
+        private float pixelSizeX;
+        private float pixelSizeY;
         // XOffset
         private volatile float xOffset = 0.0f;
 
@@ -85,8 +101,10 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
         private int aParticlePositionLocation;
         private int aParticleSpeedLocation;
         private int aParticleAlphaLocation;
+        private int aParticleCornerLocation;
         private int uParticleMVPMatrixLocation;
         private int uParticleScaleLocation;
+        private int uParticlePixelSizeLocation;
         private int uParticleTextureLocation;
     //endregion
 
@@ -97,12 +115,48 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
         backgroundVertexBuffer = allocateFloatBuffer(BackgroundManager.vertexData.length);
         backgroundVertexBuffer.put(BackgroundManager.vertexData).position(0);
 
-        particleVertexBuffer = allocateFloatBuffer(particleManager.getParticleData().length);
+        final int quadFloats = particleManager.getParticleCount() * VERTICES_PER_PARTICLE * QUAD_VERTEX_FLOATS;
+        quadDataSize = quadFloats * 4;
+        particleQuadData = createQuadData(quadFloats);
+        particleVertexBuffer = allocateFloatBuffer(quadFloats);
     }
 
     private static FloatBuffer allocateFloatBuffer(int floatCount)
     {
         return ByteBuffer.allocateDirect(floatCount * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+    }
+
+    private static float[] createQuadData(int floatCount)
+    {
+        final float[] quads = new float[floatCount];
+
+        // The corners never change, only the particle values are copied in every frame
+        for (int vertex = 0; vertex * QUAD_VERTEX_FLOATS < floatCount; vertex++)
+        {
+            final int index = vertex * QUAD_VERTEX_FLOATS + QUAD_CORNER;
+            final int corner = (vertex % VERTICES_PER_PARTICLE) * 2;
+            quads[index] = QUAD_CORNERS[corner];
+            quads[index + 1] = QUAD_CORNERS[corner + 1];
+        }
+
+        return quads;
+    }
+
+    private static void updateQuadData(float[] particleData, float[] quads)
+    {
+        int index = 0;
+
+        for (int particle = 0; particle < particleData.length; particle += ParticleManager.PROPERTY_COUNT)
+        {
+            for (int vertex = 0; vertex < VERTICES_PER_PARTICLE; vertex++, index += QUAD_VERTEX_FLOATS)
+            {
+                quads[index + QUAD_POSITION] = particleData[particle + ParticleManager.X];
+                quads[index + QUAD_POSITION + 1] = particleData[particle + ParticleManager.Y];
+                quads[index + QUAD_POSITION + 2] = particleData[particle + ParticleManager.Z];
+                quads[index + QUAD_SPEED] = particleData[particle + ParticleManager.SPEED];
+                quads[index + QUAD_ALPHA] = particleData[particle + ParticleManager.ALPHA];
+            }
+        }
     }
 
     //region Surface handling
@@ -132,6 +186,8 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
             GLES20.glViewport(0, 0, width, height);
             setupProjectionMatrix(width, height);
             scaleSize = densityDPI / 240.0f;
+            pixelSizeX = 2.0f / Math.max(width, 1);
+            pixelSizeY = 2.0f / Math.max(height, 1);
             particleManager.setDimensions(width, height);
         }
 
@@ -266,15 +322,19 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
             aParticlePositionLocation = GLES20.glGetAttribLocation(particleProgramId, "aPosition");
             aParticleSpeedLocation = GLES20.glGetAttribLocation(particleProgramId, "aSpeed");
             aParticleAlphaLocation = GLES20.glGetAttribLocation(particleProgramId, "aAlpha");
+            aParticleCornerLocation = GLES20.glGetAttribLocation(particleProgramId, "aCorner");
             uParticleMVPMatrixLocation = GLES20.glGetUniformLocation(particleProgramId, "uMVPMatrix");
             uParticleScaleLocation = GLES20.glGetUniformLocation(particleProgramId, "uScaleSize");
+            uParticlePixelSizeLocation = GLES20.glGetUniformLocation(particleProgramId, "uPixelSize");
             uParticleTextureLocation = GLES20.glGetUniformLocation(particleProgramId, "uTexture");
 
             Log.d(TAG, "particle position location: " + aParticlePositionLocation);
             Log.d(TAG, "particle speed location: " + aParticleSpeedLocation);
             Log.d(TAG, "particle alpha location: " + aParticleAlphaLocation);
+            Log.d(TAG, "particle corner location: " + aParticleCornerLocation);
             Log.d(TAG, "particle matrix location: " + uParticleMVPMatrixLocation);
             Log.d(TAG, "particle scale location: " + uParticleScaleLocation);
+            Log.d(TAG, "particle pixel size location: " + uParticlePixelSizeLocation);
             Log.d(TAG, "particle texture location: " + uParticleTextureLocation);
 
             if (USE_VBO)
@@ -284,10 +344,11 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
                 particleVboId = buffers[0];
 
                 // Allocate storage once, it is refilled with glBufferSubData every frame
+                updateQuadData(particleManager.getParticleData(), particleQuadData);
                 particleVertexBuffer.position(0);
-                particleVertexBuffer.put(particleManager.getParticleData()).position(0);
+                particleVertexBuffer.put(particleQuadData).position(0);
                 GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, particleVboId);
-                GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, particleManager.getParticleArrayDataSize(),
+                GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, quadDataSize,
                         particleVertexBuffer, GLES20.GL_DYNAMIC_DRAW);
                 GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
             }
@@ -338,42 +399,51 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
             // Render particles
             GLES20.glUseProgram(particleProgramId);
 
+            updateQuadData(particleManager.getParticleData(), particleQuadData);
             particleVertexBuffer.position(0);
-            particleVertexBuffer.put(particleManager.getParticleData()).position(0);
+            particleVertexBuffer.put(particleQuadData).position(0);
 
             if (USE_VBO)
             {
                 GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, particleVboId);
-                GLES20.glBufferSubData(GLES20.GL_ARRAY_BUFFER, 0, particleManager.getParticleArrayDataSize(), particleVertexBuffer);
+                GLES20.glBufferSubData(GLES20.GL_ARRAY_BUFFER, 0, quadDataSize, particleVertexBuffer);
 
                 // Pass float x, y and z
-                GLES20.glVertexAttribPointer(aParticlePositionLocation, 3, GLES20.GL_FLOAT, false, PARTICLE_STRIDE, ParticleManager.X * 4);
+                GLES20.glVertexAttribPointer(aParticlePositionLocation, 3, GLES20.GL_FLOAT, false, QUAD_STRIDE, QUAD_POSITION * 4);
 
                 // Pass float speed
-                GLES20.glVertexAttribPointer(aParticleSpeedLocation, 1, GLES20.GL_FLOAT, false, PARTICLE_STRIDE, ParticleManager.SPEED * 4);
+                GLES20.glVertexAttribPointer(aParticleSpeedLocation, 1, GLES20.GL_FLOAT, false, QUAD_STRIDE, QUAD_SPEED * 4);
 
                 // Pass float alpha
-                GLES20.glVertexAttribPointer(aParticleAlphaLocation, 1, GLES20.GL_FLOAT, false, PARTICLE_STRIDE, ParticleManager.ALPHA * 4);
+                GLES20.glVertexAttribPointer(aParticleAlphaLocation, 1, GLES20.GL_FLOAT, false, QUAD_STRIDE, QUAD_ALPHA * 4);
+
+                // Corner x, y
+                GLES20.glVertexAttribPointer(aParticleCornerLocation, 2, GLES20.GL_FLOAT, false, QUAD_STRIDE, QUAD_CORNER * 4);
             }
             else
             {
                 // Pass float x, y and z
-                particleVertexBuffer.position(ParticleManager.X);
-                GLES20.glVertexAttribPointer(aParticlePositionLocation, 3, GLES20.GL_FLOAT, false, PARTICLE_STRIDE, particleVertexBuffer);
+                particleVertexBuffer.position(QUAD_POSITION);
+                GLES20.glVertexAttribPointer(aParticlePositionLocation, 3, GLES20.GL_FLOAT, false, QUAD_STRIDE, particleVertexBuffer);
 
                 // Pass float speed
-                particleVertexBuffer.position(ParticleManager.SPEED);
-                GLES20.glVertexAttribPointer(aParticleSpeedLocation, 1, GLES20.GL_FLOAT, false, PARTICLE_STRIDE, particleVertexBuffer);
+                particleVertexBuffer.position(QUAD_SPEED);
+                GLES20.glVertexAttribPointer(aParticleSpeedLocation, 1, GLES20.GL_FLOAT, false, QUAD_STRIDE, particleVertexBuffer);
 
                 // Pass float alpha
-                particleVertexBuffer.position(ParticleManager.ALPHA);
-                GLES20.glVertexAttribPointer(aParticleAlphaLocation, 1, GLES20.GL_FLOAT, false, PARTICLE_STRIDE, particleVertexBuffer);
+                particleVertexBuffer.position(QUAD_ALPHA);
+                GLES20.glVertexAttribPointer(aParticleAlphaLocation, 1, GLES20.GL_FLOAT, false, QUAD_STRIDE, particleVertexBuffer);
+
+                // Corner x, y
+                particleVertexBuffer.position(QUAD_CORNER);
+                GLES20.glVertexAttribPointer(aParticleCornerLocation, 2, GLES20.GL_FLOAT, false, QUAD_STRIDE, particleVertexBuffer);
                 particleVertexBuffer.position(0);
             }
 
             GLES20.glEnableVertexAttribArray(aParticlePositionLocation);
             GLES20.glEnableVertexAttribArray(aParticleSpeedLocation);
             GLES20.glEnableVertexAttribArray(aParticleAlphaLocation);
+            GLES20.glEnableVertexAttribArray(aParticleCornerLocation);
 
             // Pass MVP matrix
             GLES20.glUniformMatrix4fv(uParticleMVPMatrixLocation, 1, false, mvpMatrix, 0);
@@ -381,16 +451,20 @@ public class NoiseFieldRenderer implements GLSurfaceView.Renderer
             // Pass Scale size
             GLES20.glUniform1f(uParticleScaleLocation, scaleSize);
 
+            // Pass pixel size
+            GLES20.glUniform2f(uParticlePixelSizeLocation, pixelSizeX, pixelSizeY);
+
             // Bind particle texture
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, particleTextureId);
             GLES20.glUniform1i(uParticleTextureLocation, 0);
 
-            GLES20.glDrawArrays(GLES20.GL_POINTS, 0, particleManager.getParticleCount());
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, particleManager.getParticleCount() * VERTICES_PER_PARTICLE);
 
             GLES20.glDisableVertexAttribArray(aParticlePositionLocation);
             GLES20.glDisableVertexAttribArray(aParticleSpeedLocation);
             GLES20.glDisableVertexAttribArray(aParticleAlphaLocation);
+            GLES20.glDisableVertexAttribArray(aParticleCornerLocation);
 
             if (USE_VBO)
             {

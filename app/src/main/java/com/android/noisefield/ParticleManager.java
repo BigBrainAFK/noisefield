@@ -4,7 +4,7 @@ import android.view.MotionEvent;
 
 public class ParticleManager
 {
-    // Layout of one particle inside particleData (also the GPU vertex layout, 9 floats = 36 bytes)
+    // Layout of one particle inside particleData
     static final int X = 0;
     static final int Y = 1;
     static final int Z = 2;
@@ -14,6 +14,7 @@ public class ParticleManager
     static final int ALPHA = 6;
     static final int LIFE = 7;
     static final int DEATH = 8;
+    static final int PROPERTY_COUNT = 9;
 
     // Length of one simulation step of the original. Its root() returned 35, which RenderScript
     // (JB, rsContext.cpp) turned into a vsync divider: (35 + 15) / 16 = every 3rd vsync,
@@ -27,10 +28,7 @@ public class ParticleManager
 
     //region Particle data
         private final int particleCount = 83;
-        private final int particlePropertyCount = 9;
-        private final int particleArrayLength = particleCount * particlePropertyCount;
-        private final int particleArrayDataSize = particleArrayLength * 4;
-        private final float[] particleData = new float[particleArrayLength];
+        private final float[] particleData = new float[particleCount * PROPERTY_COUNT];
     //endregion
 
     //region Touch data
@@ -55,13 +53,8 @@ public class ParticleManager
     {
         for (int i = 0; i < particleCount; i++)
         {
-            respawn(i * particlePropertyCount);
+            respawn(i * PROPERTY_COUNT);
         }
-    }
-
-    public int getParticleArrayDataSize()
-    {
-        return this.particleArrayDataSize;
     }
 
     public float[] getParticleData()
@@ -128,7 +121,7 @@ public class ParticleManager
 
         for (int i = 0; i < particleCount; i++)
         {
-            final int index = i * particlePropertyCount;
+            final int index = i * PROPERTY_COUNT;
 
             if (p[index + LIFE] < 0.0f || p[index + X] < -1.2f ||
                     p[index + X] > 1.2f || p[index + Y] < -1.7f ||
